@@ -4,6 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>SchemasJB — Functievoorstellen & Roadmap</title>
+    <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
     <!-- Tailwind CSS -->
     <script src="https://cdn.tailwindcss.com"></script>
     <!-- Google Fonts: Plus Jakarta Sans & Inter -->
@@ -567,8 +568,12 @@
     <!-- ========================================================= -->
     <script>
         // Configuratie & Constanten
-        const ADMIN_PASSWORD = "120925250912";
+        const SUPABASE_URL = "https://c--3fc357b7-2c6c-4a7d-adbb-464d76bd8bc5-prod.lovable.cloud";
+        const SUPABASE_PUBLISHABLE_KEY = "sb_publishable_-DQkna4F7UHRnzowziqP6w_CxARBVw3";
         const STORAGE_KEY = "schemasjb_feature_requests_v1";
+        let supabaseClient = null;
+        let adminToken = null;
+        let refreshTimer = null;
 
         // Beschikbare maanden voor 'Bezig' status (vanaf December 2026)
         const AVAILABLE_MONTHS = [
@@ -634,39 +639,57 @@
         let isAdminAuthenticated = false;
         let pendingDeleteId = null;
 
-        // Initialisatie bij laden van de pagina
-        document.addEventListener("DOMContentLoaded", () => {
-            loadFeaturesFromStorage();
+        // Initialisatie en gedeelde database
+        document.addEventListener("DOMContentLoaded", async () => {
             populateMonthDropdown();
             renderAll();
             lucide.createIcons();
+            await initializeDatabase();
         });
 
-        // Laad voorstellen uit localStorage (of zet standaardvoorstellen klaar)
-        function loadFeaturesFromStorage() {
-            try {
-                const stored = localStorage.getItem(STORAGE_KEY);
-                if (stored) {
-                    const parsed = JSON.parse(stored);
-                    if (Array.isArray(parsed)) {
-                        features = parsed;
-                        return;
-                    }
-                }
-            } catch (e) {
-                console.error("Fout bij laden uit localStorage:", e);
-            }
-            features = [...DEFAULT_FEATURES];
-            saveFeaturesToStorage();
+        function mapDatabaseFeature(row) {
+            return { id: row.id, title: row.title || "", description: row.description || "", requester: row.requester || "", status: row.status || "pending", expectedMonth: row.expected_month || "", createdAt: row.created_at || "" };
         }
 
-        // Sla voorstellen op in localStorage
-        function saveFeaturesToStorage() {
+        function getLegacyFeatures() {
             try {
-                localStorage.setItem(STORAGE_KEY, JSON.stringify(features));
-            } catch (e) {
-                console.error("Fout bij opslaan in localStorage:", e);
+                const stored = localStorage.getItem(STORAGE_KEY);
+                if (stored) { const parsed = JSON.parse(stored); if (Array.isArray(parsed)) return parsed; }
+            } catch (error) { console.warn("Lokale oude gegevens konden niet worden gelezen:", error); }
+            return [...DEFAULT_FEATURES];
+        }
+
+        async function initializeDatabase() {
+            try {
+                if (!window.supabase?.createClient) throw new Error("De databasebibliotheek kon niet worden geladen.");
+                supabaseClient = window.supabase.createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, { auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false } });
+                await refreshFeatures();
+                if (refreshTimer) clearInterval(refreshTimer);
+                refreshTimer = setInterval(() => { if (document.visibilityState === "visible") refreshFeatures(false); }, 15000);
+                document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") refreshFeatures(false); });
+            } catch (error) {
+                console.error("Databaseverbinding mislukt:", error);
+                showToast("De gedeelde database is tijdelijk niet bereikbaar. Vernieuw de pagina later.", "info");
+                features = getLegacyFeatures(); renderAll();
             }
+        }
+
+        async function refreshFeatures(showErrors = true) {
+            if (!supabaseClient) return false;
+            const { data, error } = await supabaseClient.from("feature_suggestions").select("id,title,description,requester,status,expected_month,created_at").order("created_at", { ascending: false });
+            if (error) { console.error("Fout bij ophalen gedeelde voorstellen:", error); if (showErrors) showToast("De gedeelde voorstellen konden niet worden geladen.", "info"); return false; }
+            features = (data || []).map(mapDatabaseFeature); renderAll(); return true;
+        }
+
+        async function importLegacyFeaturesIfNeeded() {
+            const { data: existing, error: readError } = await supabaseClient.from("feature_suggestions").select("id").limit(1);
+            if (readError) throw readError;
+            if (existing?.length) return;
+            const legacy = getLegacyFeatures(); if (!legacy.length) return;
+            const { error } = await supabaseClient.rpc("feature_admin_import_legacy", { p_token: adminToken, p_features: legacy });
+            if (error) throw error;
+            await refreshFeatures();
+            showToast("Bestaande voorstellen zijn overgezet naar de gedeelde database.", "success");
         }
 
         // Vul de maand-dropdown in het formulier
@@ -897,24 +920,27 @@
             lucide.createIcons();
         }
 
-        function verifyAdminPassword(e) {
+        async function verifyAdminPassword(e) {
             e.preventDefault();
             const input = document.getElementById("admin-password-input");
             const errorMsg = document.getElementById("login-error-msg");
+            const errorText = errorMsg.querySelector("span");
             const card = document.getElementById("login-modal-card");
-
-            if (input.value === ADMIN_PASSWORD) {
-                isAdminAuthenticated = true;
-                closeLoginModal();
-                switchToAdminView();
+            const submit = e.submitter;
+            if (!supabaseClient) { errorText.textContent = "De gedeelde database is nog niet beschikbaar. Vernieuw de pagina."; errorMsg.classList.remove("hidden"); return; }
+            if (submit) { submit.disabled = true; submit.classList.add("opacity-60"); }
+            try {
+                const { data, error } = await supabaseClient.rpc("feature_admin_login", { p_password: input.value });
+                if (error || !data) throw error || new Error("INVALID_CREDENTIALS");
+                adminToken = data; isAdminAuthenticated = true;
+                await importLegacyFeaturesIfNeeded();
+                closeLoginModal(); switchToAdminView();
                 showToast("Succesvol ingelogd in het SchemasJB Beheerpaneel", "success");
-            } else {
-                errorMsg.classList.remove("hidden");
-                card.classList.remove("animate-shake");
-                void card.offsetWidth; // Trigger reflow voor herhaalde animatie
-                card.classList.add("animate-shake");
-                input.select();
-            }
+            } catch (error) {
+                console.error("Beheerderslogin mislukt:", error);
+                errorText.textContent = error?.message?.includes("ADMIN_PASSWORD_NOT_CONFIGURED") ? "Het afzonderlijke beheerderswachtwoord moet nog eenmalig in Supabase worden ingesteld." : "Onjuist wachtwoord. Probeer het opnieuw.";
+                errorMsg.classList.remove("hidden"); card.classList.remove("animate-shake"); void card.offsetWidth; card.classList.add("animate-shake"); input.select();
+            } finally { if (submit) { submit.disabled = false; submit.classList.remove("opacity-60"); } }
         }
 
         function switchToAdminView() {
@@ -942,6 +968,7 @@
 
         function logoutAdmin() {
             isAdminAuthenticated = false;
+            adminToken = null;
             const navIcon = document.getElementById("nav-admin-icon");
             const navLabel = document.getElementById("nav-admin-label");
             navIcon.setAttribute("data-lucide", "lock");
@@ -962,44 +989,22 @@
         }
 
         // Nieuw functievoorstel toevoegen
-        function handleAddFeature(e) {
+        async function handleAddFeature(e) {
             e.preventDefault();
-            const titleEl = document.getElementById("feat-title");
-            const descEl = document.getElementById("feat-desc");
-            const reqEl = document.getElementById("feat-requester");
-            const statusEl = document.getElementById("feat-status");
-            const monthEl = document.getElementById("feat-month");
-
-            const title = titleEl.value.trim();
-            const description = descEl.value.trim();
-            const requester = reqEl.value.trim();
-            const status = statusEl.value;
+            if (!isAdminAuthenticated || !adminToken) return showToast("Log opnieuw in om wijzigingen op te slaan.", "info");
+            const titleEl = document.getElementById("feat-title"), descEl = document.getElementById("feat-desc"), reqEl = document.getElementById("feat-requester"), statusEl = document.getElementById("feat-status"), monthEl = document.getElementById("feat-month");
+            const title = titleEl.value.trim(), description = descEl.value.trim(), requester = reqEl.value.trim(), status = statusEl.value;
             const expectedMonth = status === "in_progress" ? monthEl.value : "";
-
             if (!title || !requester) return;
-
-            const newFeature = {
-                id: "feat-" + Date.now(),
-                title,
-                description,
-                requester,
-                status,
-                expectedMonth,
-                createdAt: new Date().toISOString().split("T")[0]
-            };
-
-            features.unshift(newFeature);
-            saveFeaturesToStorage();
-            renderAll();
-
-            // Formulier resetten
-            titleEl.value = "";
-            descEl.value = "";
-            reqEl.value = "";
-            statusEl.value = "pending";
-            toggleMonthField("pending");
-
-            showToast(`"${title}" toegevoegd aan de roadmap!`, "success");
+            const newFeature = { id: "feat-" + (crypto.randomUUID ? crypto.randomUUID() : Date.now()), title, description, requester, status, expectedMonth, createdAt: new Date().toISOString().split("T")[0] };
+            const submit = e.submitter; if (submit) { submit.disabled = true; submit.classList.add("opacity-60"); }
+            try {
+                const { error } = await supabaseClient.rpc("feature_admin_add", { p_token: adminToken, p_feature: newFeature });
+                if (error) throw error;
+                await refreshFeatures(); titleEl.value = ""; descEl.value = ""; reqEl.value = ""; statusEl.value = "pending"; toggleMonthField("pending");
+                showToast(`"${title}" toegevoegd aan de gedeelde roadmap!`, "success");
+            } catch (error) { console.error(error); showToast("Opslaan mislukt. Controleer je verbinding en log indien nodig opnieuw in.", "info"); }
+            finally { if (submit) { submit.disabled = false; submit.classList.remove("opacity-60"); } }
         }
 
         // Render Beheerlijst van bestaande voorstellen
@@ -1063,28 +1068,22 @@
         }
 
         // Update status van bestaand voorstel
-        function updateFeatureStatus(id, newStatus) {
-            const idx = features.findIndex(f => f.id === id);
-            if (idx === -1) return;
-
-            features[idx].status = newStatus;
-            if (newStatus === "in_progress" && !features[idx].expectedMonth) {
-                features[idx].expectedMonth = AVAILABLE_MONTHS[0];
-            }
-            saveFeaturesToStorage();
-            renderAll();
-            showToast("Status bijgewerkt", "success");
+        async function updateFeatureStatus(id, newStatus) {
+            if (!adminToken) return showToast("Log opnieuw in om wijzigingen op te slaan.", "info");
+            const item = features.find(f => f.id === id); if (!item) return;
+            const expectedMonth = newStatus === "in_progress" ? (item.expectedMonth || AVAILABLE_MONTHS[0]) : "";
+            const { error } = await supabaseClient.rpc("feature_admin_update", { p_token: adminToken, p_id: id, p_status: newStatus, p_expected_month: expectedMonth });
+            if (error) { console.error(error); showToast("Status kon niet worden bijgewerkt.", "info"); return; }
+            await refreshFeatures(); showToast("Status bijgewerkt voor iedereen", "success");
         }
 
         // Update verwachte maand van bestaand voorstel
-        function updateFeatureMonth(id, newMonth) {
-            const idx = features.findIndex(f => f.id === id);
-            if (idx === -1) return;
-
-            features[idx].expectedMonth = newMonth;
-            saveFeaturesToStorage();
-            renderAll();
-            showToast(`Verwachte maand aangepast naar ${newMonth}`, "success");
+        async function updateFeatureMonth(id, newMonth) {
+            if (!adminToken) return showToast("Log opnieuw in om wijzigingen op te slaan.", "info");
+            const item = features.find(f => f.id === id); if (!item) return;
+            const { error } = await supabaseClient.rpc("feature_admin_update", { p_token: adminToken, p_id: id, p_status: item.status, p_expected_month: newMonth });
+            if (error) { console.error(error); showToast("De verwachte maand kon niet worden bijgewerkt.", "info"); return; }
+            await refreshFeatures(); showToast(`Verwachte maand aangepast naar ${newMonth}`, "success");
         }
 
         // Verwijder Modal Logica
@@ -1111,11 +1110,11 @@
             modal.classList.remove("flex");
         }
 
-        function deleteFeature(id) {
-            features = features.filter(f => f.id !== id);
-            saveFeaturesToStorage();
-            renderAll();
-            showToast("Functievoorstel verwijderd", "info");
+        async function deleteFeature(id) {
+            if (!adminToken) return showToast("Log opnieuw in om wijzigingen op te slaan.", "info");
+            const { error } = await supabaseClient.rpc("feature_admin_delete", { p_token: adminToken, p_id: id });
+            if (error) { console.error(error); showToast("Verwijderen is mislukt.", "info"); return; }
+            await refreshFeatures(); showToast("Functievoorstel voor iedereen verwijderd", "info");
         }
 
         // =========================================================
