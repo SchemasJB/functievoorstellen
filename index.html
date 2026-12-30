@@ -938,7 +938,14 @@
                 showToast("Succesvol ingelogd in het SchemasJB Beheerpaneel", "success");
             } catch (error) {
                 console.error("Beheerderslogin mislukt:", error);
-                errorText.textContent = error?.message?.includes("ADMIN_PASSWORD_NOT_CONFIGURED") ? "Het afzonderlijke beheerderswachtwoord moet nog eenmalig in Supabase worden ingesteld." : "Onjuist wachtwoord. Probeer het opnieuw.";
+                const rawMessage = String(error?.message || error || "Onbekende fout");
+                if (rawMessage.includes("ADMIN_PASSWORD_NOT_CONFIGURED")) {
+                    errorText.textContent = "Het afzonderlijke beheerderswachtwoord is nog niet ingesteld in deze database.";
+                } else if (rawMessage.includes("INVALID_CREDENTIALS")) {
+                    errorText.textContent = "Het wachtwoord werd door de database geweigerd. Controleer hoofdletters en spaties.";
+                } else {
+                    errorText.textContent = "Technische loginfout (" + (error?.code || "geen code") + "): " + rawMessage.slice(0, 180);
+                }
                 errorMsg.classList.remove("hidden"); card.classList.remove("animate-shake"); void card.offsetWidth; card.classList.add("animate-shake"); input.select();
             } finally { if (submit) { submit.disabled = false; submit.classList.remove("opacity-60"); } }
         }
