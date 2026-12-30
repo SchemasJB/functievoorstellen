@@ -942,7 +942,7 @@
                 if (rawMessage.includes("ADMIN_PASSWORD_NOT_CONFIGURED")) {
                     errorText.textContent = "Het afzonderlijke beheerderswachtwoord is nog niet ingesteld in deze database.";
                 } else if (rawMessage.includes("INVALID_CREDENTIALS")) {
-                    errorText.textContent = "Het wachtwoord werd door de database geweigerd. Controleer hoofdletters en spaties.";
+                    errorText.textContent = "Supabase heeft dit ingevoerde wachtwoord afgewezen (INVALID_CREDENTIALS). De website bereikt dus de loginfunctie. Controleer of je exact hetzelfde nieuwe wachtwoord gebruikt als bij de SQL-controle, inclusief hoofdletters en zonder extra spaties.";
                 } else {
                     errorText.textContent = "Technische loginfout (" + (error?.code || "geen code") + "): " + rawMessage.slice(0, 180);
                 }
